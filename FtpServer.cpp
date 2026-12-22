@@ -881,9 +881,14 @@ bool FtpServer::processCommand()
       DEBUG_PRINTLN( F(" Connection management set to extended passive") );
       DEBUG_PRINT( F(" Listening at port ") ); DEBUG_PRINTLN( dataPort );
 
-      client.print( F("229 Entering Extended Passive Mode (|||") );
-      client.print( dataPort );
-      client.println( F("|)") );
+      // Format the 229 line first and send it whole, as PASV does for 227.
+      // Sent as three print() calls, the first segment ended at "(|||" and
+      // never reached a client routed through a MikroTik AP (tcpdump on the
+      // client: no 229 segment in 5 s, 3 retransmits in 15 s), so it never
+      // learned the data port. The device that dropped it was not isolated.
+      char buffer[64];
+      snprintf(buffer, sizeof(buffer), "229 Entering Extended Passive Mode (|||%d|)", dataPort);
+      client.println(buffer);
 
       dataConn = FTP_Pasive;
     }
