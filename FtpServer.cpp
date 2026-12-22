@@ -1773,6 +1773,12 @@ bool FtpServer::doRetrieve()
     return true;
 #endif
   }
+  // A read error or an early EOF is a short file: 426, never 226.
+  if( nb < 0 || bytesTransfered < fileSize( file ))
+  {
+    abortTransfer();
+    return false;
+  }
   closeTransfer();
   return false;
 }
