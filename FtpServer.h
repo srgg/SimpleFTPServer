@@ -626,6 +626,8 @@ private:
   bool    getFileModTime( uint16_t * pdate, uint16_t * ptime );
 #endif
   int32_t readChar();
+  void    stepTransfer();
+  void    endClosedTransfer();
 
   const String getFileName(FTP_FILE *file){
 	#if STORAGE_TYPE <= STORAGE_SDFAT2
