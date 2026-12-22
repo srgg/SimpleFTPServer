@@ -380,6 +380,50 @@ void FtpServer::iniVariables()
   restartPos = 0;
 }
 
+// Runs one round of the transfer in progress. A round that ends it leaves transferStage FTP_Close.
+void FtpServer::stepTransfer()
+{
+	if (transferStage == FTP_Retrieve)   // Retrieve data
+			{
+		millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
+		if (!doRetrieve()) {
+			transferStage = FTP_Close;
+		}
+	} else if (transferStage == FTP_Store) // Store data
+	{
+		if (!doStore()) {
+	    	  if (FtpServer::_callback) {
+#if (STORAGE_TYPE == STORAGE_SDFAT1 || STORAGE_TYPE == STORAGE_SDFAT2) && (!defined(MAINTAIN_FREE_CLUSTER_COUNT) || !MAINTAIN_FREE_CLUSTER_COUNT)
+	    		  FtpServer::_callback(FTP_FREE_SPACE_CHANGE, 0, capacity());
+#else
+	    		  FtpServer::_callback(FTP_FREE_SPACE_CHANGE, free(), capacity());
+#endif
+	    	  }
+
+			transferStage = FTP_Close;
+		}
+	} else if (transferStage == FTP_List || transferStage == FTP_Nlst) // LIST or NLST
+			{
+		millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
+		if (!doList()) {
+			transferStage = FTP_Close;
+		}
+	} else if (transferStage == FTP_Mlsd)  // MLSD listing
+			{
+		millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
+		if (!doMlsd()) {
+
+			transferStage = FTP_Close;
+		}
+	} else if (cmdStage > FTP_Client
+			&& !((int32_t) (millisEndConnection - millis()) > 0)) {
+		DEBUG_PRINTLN(F("530 Timeout"));
+		client.println(F("530 Timeout"));
+		millisDelay = millis() + 200;       // delay of 200 ms
+		cmdStage = FTP_Stop;
+	}
+}
+
 uint8_t FtpServer::handleFTP() {
 #ifdef FTP_ADDITIONAL_DEBUG
 //    int8_t data0 = data.status();
@@ -504,45 +548,7 @@ uint8_t FtpServer::handleFTP() {
 			}
 #endif
 		}
-		if (transferStage == FTP_Retrieve)   // Retrieve data
-				{
-			millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
-			if (!doRetrieve()) {
-				transferStage = FTP_Close;
-			}
-		} else if (transferStage == FTP_Store) // Store data
-		{
-			if (!doStore()) {
-		    	  if (FtpServer::_callback) {
-#if (STORAGE_TYPE == STORAGE_SDFAT1 || STORAGE_TYPE == STORAGE_SDFAT2) && (!defined(MAINTAIN_FREE_CLUSTER_COUNT) || !MAINTAIN_FREE_CLUSTER_COUNT)
-		    		  FtpServer::_callback(FTP_FREE_SPACE_CHANGE, 0, capacity());
-#else
-		    		  FtpServer::_callback(FTP_FREE_SPACE_CHANGE, free(), capacity());
-#endif
-		    	  }
-
-				transferStage = FTP_Close;
-			}
-		} else if (transferStage == FTP_List || transferStage == FTP_Nlst) // LIST or NLST
-				{
-			millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
-			if (!doList()) {
-				transferStage = FTP_Close;
-			}
-		} else if (transferStage == FTP_Mlsd)  // MLSD listing
-				{
-			millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
-			if (!doMlsd()) {
-
-				transferStage = FTP_Close;
-			}
-		} else if (cmdStage > FTP_Client
-				&& !((int32_t) (millisEndConnection - millis()) > 0)) {
-			DEBUG_PRINTLN(F("530 Timeout"));
-			client.println(F("530 Timeout"));
-			millisDelay = millis() + 200;       // delay of 200 ms
-			cmdStage = FTP_Stop;
-		}
+		stepTransfer();
 
 #ifdef FTP_ADDITIONAL_DEBUG
 		if (cmdStage != cmdStage0 || transferStage != transferStage0
@@ -564,6 +570,11 @@ uint8_t FtpServer::handleFTP() {
 #endif
 	}
 	return cmdStage | (transferStage << 3) | (dataConn << 6);
+}
+
+void FtpServer::endClosedTransfer()
+{
+  if( transferStage != FTP_Close && ! data.connected()) stepTransfer();
 }
 
 void FtpServer::clientConnected()
@@ -611,6 +622,11 @@ bool FtpServer::processCommand()
   // RoSchmi added the next two lines
   DEBUG_PRINT(F("Command is: "));
   DEBUG_PRINTLN(command);
+
+  // A client that closed the data connection and sent its next command at once has that command
+  // read before the transfer notices the close. The transfer ends first, so its 226 or 426 precedes
+  // this command's reply and the command is not refused as a transfer in progress.
+  endClosedTransfer();
 
   //
   //  USER - User Identity 
@@ -806,6 +822,17 @@ bool FtpServer::processCommand()
     } else {
       client.println(F("504 Only S(tream) is supported") );
     }
+  }
+  //
+  //  A data command while a transfer runs: dataConnect() returns at once on the open
+  //  connection, so a second transfer would overwrite the running one's state (file, dir),
+  //  and PASV, EPSV and PORT stop its data socket. This guard precedes all of them.
+  //
+  else if( transferStage != FTP_Close && ( CommandIs( "PASV" ) || CommandIs( "EPSV" ) || CommandIs( "PORT" )
+           || CommandIs( "LIST" ) || CommandIs( "NLST" ) || CommandIs( "MLSD" )
+           || CommandIs( "RETR" ) || CommandIs( "STOR" ) || CommandIs( "APPE" )))
+  {
+    client.println( F("425 Transfer in progress") );
   }
   //
   //  PASV - Passive Connection management
