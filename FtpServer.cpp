@@ -985,14 +985,13 @@ bool FtpServer::processCommand()
     char dtStr[ 15 ];
     bool isdir;
     if( haveParameter() && makeExistsPath( path )){
-      if( ! getFileModTime( path, &dat, &tim )) {
-        client.print( F("550 Unable to retrieve time for ") ); client.println( parameter );
-      } else
+      // RFC 3659 makes every fact optional: a file without a time lists without Modify.
+      const bool timed = getFileModTime( path, &dat, &tim );
       {
         isdir = isDir( path );
         client.println( F("250-Begin") );
         client.print( F(" Type=") ); client.print( ( isdir ? F("dir") : F("file")) );
-        client.print( F(";Modify=") ); client.print( makeDateTimeStr( dtStr, dat, tim ) );
+        if( timed ) { client.print( F(";Modify=") ); client.print( makeDateTimeStr( dtStr, dat, tim ) ); }
         if( ! isdir )
         {
           if( openFile( path, FTP_FILE_READ ))
@@ -1837,6 +1836,10 @@ void generateFileLine(FTP_CLIENT_NETWORK_CLASS* data, bool isDirectory, const ch
 
 }
 
+// 1980-01-01T00:00Z, the earliest time a FAT entry holds. ESP-IDF builds getLastWrite() with
+// mktime() from the FAT fields, so the comparison and gmtime_r() assume TZ is UTC.
+static const time_t FAT_EARLIEST_TIME = 315532800;
+
 #if defined(ESP32) || defined(ESP8266) || defined(ARDUINO_ARCH_RP2040)
 //
 // Formats printable String from a time_t timestamp
@@ -2221,9 +2224,19 @@ bool FtpServer::doMlsd()
 		  DEBUG_PRINTLN(F("DIR NEXT "));
 		char dtStr[ 15 ];
 
-		// struct tm * timeinfo;
-
+#if STORAGE_TYPE == STORAGE_SD_MMC
+		// RFC 3659 makes every fact optional: a time FAT cannot hold sends no Modify.
+		const time_t time = fileDir.getLastWrite();
+		const bool timed = time >= FAT_EARLIEST_TIME;
+		if( timed ) {
+			struct tm timeinfo;
+			gmtime_r( &time, &timeinfo );
+			strftime( dtStr, sizeof( dtStr ), "%Y%m%d%H%M%S", &timeinfo );
+		}
+#else
+		const bool timed = true;
 		strcpy(dtStr, "19700101000000");
+#endif
 
 		// Use fileDir.size() for file size and avoid redeclaring fz twice
 
@@ -2236,14 +2249,14 @@ bool FtpServer::doMlsd()
 		data.print( F("Type=") );
 
 		data.print( ( fileDir.isDirectory() ? F("dir") : F("file")) );
-		data.print( F(";Modify=") ); data.print(dtStr);// data.print( makeDateTimeStr( dtStr, time, time) );
+		if( timed ) { data.print( F(";Modify=") ); data.print(dtStr); }// data.print( makeDateTimeStr( dtStr, time, time) );
 		data.print( F(";Size=") ); data.print( fz );
 		data.print( F("; ") ); data.println( fn );
 
 		DEBUG_PRINT( F("Type=") );
 		DEBUG_PRINT( ( fileDir.isDirectory() ? F("dir") : F("file")) );
 
-		DEBUG_PRINT( F(";Modify=") ); DEBUG_PRINT(dtStr); //DEBUG_PRINT( makeDateTimeStr( dtStr, time, time) );
+		if( timed ) { DEBUG_PRINT( F(";Modify=") ); DEBUG_PRINT(dtStr); } //DEBUG_PRINT( makeDateTimeStr( dtStr, time, time) );
 		DEBUG_PRINT( F(";Size=") ); DEBUG_PRINT( fz );
 		DEBUG_PRINT( F("; ") ); DEBUG_PRINTLN( fn );
 
@@ -3067,6 +3080,15 @@ bool FtpServer::getFileModTime( uint16_t * pdate, uint16_t * ptime )
   return true;
 #elif STORAGE_TYPE == STORAGE_SDFAT2 || STORAGE_TYPE == STORAGE_SPIFM
   return file.getModifyDateTime( pdate, ptime );
+#elif STORAGE_TYPE == STORAGE_SD_MMC
+  const time_t time = file.getLastWrite();
+  if( time < FAT_EARLIEST_TIME )
+    return false;
+  struct tm timeinfo;
+  gmtime_r( &time, &timeinfo );
+  * pdate = (uint16_t)( (( timeinfo.tm_year - 80 ) << 9 ) | (( timeinfo.tm_mon + 1 ) << 5 ) | timeinfo.tm_mday );
+  * ptime = (uint16_t)( ( timeinfo.tm_hour << 11 ) | ( timeinfo.tm_min << 5 ) | ( timeinfo.tm_sec >> 1 ));
+  return true;
 #else
   (void)pdate;
   (void)ptime;
