@@ -330,8 +330,14 @@ void FtpServer::begin( const char * _welcomeMessage ) {
 
 void FtpServer::end()
 {
-    if(client.connected()) {
+    // disconnectClient() ends a live transfer and fires FTP_DISCONNECT itself. Without a client a
+    // transfer is still open (a dropped WiFi leaves the control socket dead mid-RETR): end it here,
+    // so its file closes and the app hears one error.
+    const bool had_client = client.connected();
+    if(had_client) {
         disconnectClient();
+    } else {
+        abortTransfer();
     }
 
 #if FTP_SERVER_NETWORK_TYPE == NETWORK_ESP32 // && !defined(ARDUINO_ARCH_RP2040)
@@ -341,7 +347,7 @@ void FtpServer::end()
 
     DEBUG_PRINTLN(F("Stop server!"));
 
-    if (FtpServer::_callback) {
+    if (!had_client && FtpServer::_callback) {
   	  FtpServer::_callback(FTP_DISCONNECT, 0, 0);
     }
 
