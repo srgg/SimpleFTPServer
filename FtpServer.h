@@ -21,6 +21,9 @@
 #include <FtpServerKey.h>
 
 #define FTP_SERVER_VERSION "3.0.4 (2026-10-23)"
+// RETR and listings end at FTP_TRANSFER_STALL_TIMEOUT_MS without a byte sent, as STOR does; a
+// consumer that sizes its own watchdog on that checks for this macro.
+#define FTP_TRANSFER_STALL_BOUNDS_ALL 1
 
 #if ARDUINO >= 100
 #include "Arduino.h"
@@ -881,6 +884,7 @@ private:
   char     listLine[ FTP_LIST_LINE_SIZE ];
   uint16_t listLineLen = 0;                 // rendered length; 0 = no entry pending
   uint16_t listLineSent = 0;                // how much of it the socket has taken
+  uint32_t millisLastSend = 0;              // last byte sent or transfer start; the stall window runs from it
   uint8_t* retrTail = nullptr;              // RETR: unsent end of the last read, still in buf
   uint16_t retrTailLen = 0;
 
