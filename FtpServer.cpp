@@ -50,6 +50,7 @@
 #include <FtpServer.h>
 #include <ctype.h>
 #include <stdlib.h>
+#include <string.h>
 
 // Network classes of the ESP cores (WiFiServer/WiFiClient): hasClient() exists
 // and connect() blocks until it succeeds or its own timeout expires.
@@ -332,7 +333,7 @@ void FtpServer::end()
 {
     // disconnectClient() ends a live transfer and fires FTP_DISCONNECT itself. Without a client a
     // transfer is still open (a dropped WiFi leaves the control socket dead mid-RETR): end it here,
-    // so its file closes and the app hears one error.
+    // so its file closes and the app hears one error or onEnd.
     const bool had_client = client.connected();
     if(had_client) {
         disconnectClient();
@@ -415,7 +416,11 @@ void FtpServer::stepTransfer()
 	} else if (transferStage == FTP_Mlsd)  // MLSD listing
 			{
 		if (!doMlsd()) {
-
+			transferStage = FTP_Close;
+		}
+	} else if (transferStage == FTP_Custom) // caller-driven cooperative transfer
+			{
+		if (!doCustom()) {
 			transferStage = FTP_Close;
 		}
 	}
@@ -525,13 +530,14 @@ uint8_t FtpServer::handleFTP() {
 		}
 
 		// Out of the chain above, whose tail this was: a running transfer always took its own
-		// branch, so the deadline was never reached. RETR and the listings wait a stalled peer out
-		// instead of aborting and move the deadline only as they send (writeData()), which makes this
-		// the only end for a peer that is gone. They end after FTP_TRANSFER_STALL_TIMEOUT_MS without
-		// progress, as STOR does; FTP_TIME_OUT stays the bound of an idle command channel. STOR moves
-		// the deadline on receipt and is bounded in doStore().
+		// branch, so the deadline was never reached. doRetrieve() waits a stalled peer out instead
+		// of aborting, and RETR, the listings and a custom transfer refresh the deadline only as
+		// they send (writeData(), a positive sendChunk()), which makes this the only end for a peer
+		// that is gone. They end after FTP_TRANSFER_STALL_TIMEOUT_MS without progress, as STOR does;
+		// FTP_TIME_OUT stays the bound of an idle command channel. STOR refreshes the deadline on
+		// receipt and is bounded in doStore().
 		const bool in_transfer = (transferStage == FTP_Retrieve || transferStage == FTP_List
-				|| transferStage == FTP_Nlst || transferStage == FTP_Mlsd);
+				|| transferStage == FTP_Nlst || transferStage == FTP_Mlsd || transferStage == FTP_Custom);
 		// millisLastSend, not the command-time deadline: a NOOP on the command channel must not
 		// restart the window of a transfer whose data connection is shut.
 		const bool transfer_stalled = in_transfer
@@ -611,6 +617,103 @@ void FtpServer::disconnectClient()
   }
 }
 
+// --- FtpResponse: the narrow capability facade handed to a command hook (see FtpServer.h).
+// Each method acts on the owning server's internals via friendship. ---
+void FtpResponse::reply( const char * line )
+{
+  server_.client.println( line );
+  server_._replied = true;                 // marks the command handled (built-in skipped)
+}
+
+void FtpResponse::rewriteCommand( const char * cmd, const char * param )
+{
+  if( cmd != server_.command )              // a hook may pass back server_.command itself; strncpy must not overlap
+    strncpy( server_.command, cmd, sizeof( server_.command ) - 1 );
+  server_.command[ sizeof( server_.command ) - 1 ] = '\0';
+  size_t n = param ? strnlen( param, sizeof( server_.cmdLine ) - 1 ) : 0;
+  memmove( server_.cmdLine, param ? param : "", n );   // memmove: param may point into cmdLine
+  server_.cmdLine[ n ] = '\0';
+  server_.parameter = server_.cmdLine;
+}
+
+bool FtpResponse::isAuthenticated() const
+{
+  return server_.cmdStage == FTP_Cmd;
+}
+
+void FtpResponse::setAuthenticated( bool authenticated )
+{
+  server_.cmdStage = authenticated ? FTP_Cmd : FTP_User;
+}
+
+bool FtpResponse::beginCustomTransfer( const CustomTransfer * xfer, void * ctx )
+{
+  // Handled on every path. _replied is per command (reset before each hook call), so a later
+  // command (e.g. ABOR) arriving while the transfer runs is NOT swallowed — it falls through to
+  // its built-in. Keying off transferStage instead would block every command for the whole transfer.
+  server_._replied = true;
+
+  // One transfer at a time: dataConnect() returns at once on an open data connection, so a
+  // second start would overwrite _xfer/_customCtx and the running one would never reach onEnd.
+  // The refusal is the command's reply; the running transfer is left untouched.
+  if( server_.transferStage != FTP_Close )
+  {
+    server_.client.println( F("425 Transfer in progress") );
+    return false;
+  }
+  if( ! server_.dataConnect( true ) )     // open data connection + send "150"; false on failure
+    return false;                         // dataConnect() answered; the built-in must not answer too
+  server_._xfer = xfer;
+  server_._customCtx = ctx;
+  server_.transferStage = FTP_Custom;
+  server_.bytesTransfered = 0;              // progress accumulator, same one the built-in uses
+  if( server_._transferCallback )           // mirror RETR: announce the transfer start (size unknown → 0)
+    server_._transferCallback( FTP_DOWNLOAD_START, xfer->name, 0 );
+  return true;
+}
+
+// Push one chunk of the active custom transfer; false ends it (finishCustom already ran).
+bool FtpServer::doCustom()
+{
+  // A sendChunk() that only writes cannot see a dropped data connection; RETR aborts on it.
+  if( ! data.connected())
+  {
+    finishCustom( CustomTransfer::TR_ABORTED );
+    return false;
+  }
+  int r = _xfer->sendChunk( _customCtx, data );
+  if( r > 0 )                             // bytes written this tick — report progress, continue
+  {
+    bytesTransfered += r;
+    noteSent();
+    if( FtpServer::_transferCallback )
+      FtpServer::_transferCallback( FTP_DOWNLOAD, _xfer->name, bytesTransfered );
+    return true;
+  }
+  if( r == 0 )                            // yielded (nothing to send this tick); no progress
+    return true;
+  finishCustom( r == -1 ? CustomTransfer::TR_DONE : CustomTransfer::TR_ABORTED );
+  return false;
+}
+
+// End a custom transfer exactly once: onEnd() (caller cleanup + optional custom final line),
+// then the final response (custom or default), close the data connection, clear state.
+void FtpServer::finishCustom( CustomTransfer::TransferResult result )
+{
+  const char * line = _xfer->onEnd ? _xfer->onEnd( _customCtx, result ) : nullptr;
+
+  closeData();
+
+  client.println( line && *line ? line
+                                : ( result == CustomTransfer::TR_DONE ? "226 Transfer complete" : "426 Transfer aborted" ) );
+  if( FtpServer::_transferCallback )       // mirror RETR: report the terminal outcome + total bytes
+    FtpServer::_transferCallback( result == CustomTransfer::TR_DONE ? FTP_TRANSFER_STOP : FTP_TRANSFER_ERROR,
+                                  _xfer->name, bytesTransfered );
+  _xfer = nullptr;
+  _customCtx = nullptr;
+  transferStage = FTP_Close;
+}
+
 bool FtpServer::processCommand()
 {
   ///////////////////////////////////////
@@ -627,6 +730,19 @@ bool FtpServer::processCommand()
   // read before the transfer notices the close. The transfer ends first, so its 226 or 426 precedes
   // this command's reply and the command is not refused as a transfer in progress.
   endClosedTransfer();
+
+  // Command hook: runs before the built-in dispatch. reply() marks the command as handled (the
+  // built-in is skipped); rewriteCommand() changes which command runs; doing nothing lets the
+  // original run.
+  _replied = false;
+  if( _commandHandler )
+  {
+    FtpResponse res( *this );
+    _commandHandler( res, command, parameter );
+  }
+
+  if( _replied )
+    return true;
 
   //
   //  USER - User Identity 
@@ -827,7 +943,6 @@ bool FtpServer::processCommand()
   //  A data command while a transfer runs: dataConnect() returns at once on the open
   //  connection, so a second transfer would overwrite the running one's state (file, dir),
   //  and PASV, EPSV and PORT stop its data socket. This guard precedes all of them.
-  //
   else if( transferStage != FTP_Close && ( CommandIs( "PASV" ) || CommandIs( "EPSV" ) || CommandIs( "PORT" )
            || CommandIs( "LIST" ) || CommandIs( "NLST" ) || CommandIs( "MLSD" )
            || CommandIs( "RETR" ) || CommandIs( "STOR" ) || CommandIs( "APPE" )))
@@ -1977,14 +2092,18 @@ void FtpServer::buildMlsdLine(bool isDirectory, const char* dtStr, long fz, cons
   DEBUG_PRINT( listLine );
 }
 
+// The idle deadline and the stall window both run from the last byte sent.
+void FtpServer::noteSent()
+{
+  millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
+  millisLastSend = millis();
+}
+
 size_t FtpServer::writeData(const uint8_t* p, size_t len)
 {
   const size_t n = data.write( p, len );
   if( n > 0 )
-  {
-    millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
-    millisLastSend = millis();
-  }
+    noteSent();
   return n;
 }
 
@@ -2342,17 +2461,10 @@ bool FtpServer::doMlsd()
 }
 
 
-void FtpServer::closeTransfer()
+// Close the data connection once its pending bytes have had time to leave.
+void FtpServer::closeData()
 {
-  uint32_t deltaT = (int32_t) ( millis() - millisBeginTrans );
-
-  // Capture filename before closing file to ensure callback gets valid name
-  String fname = FtpServer::_transferCallback ? getFileName(&file) : String("");
-
-  // Stop data connection and close file before sending response
-  file.close();
-
-  // Try to flush pending data then wait briefly to improve reliability
+  // Flush pending data, then wait briefly to improve reliability
   #if defined(ESP8266)
     data.flush();
   #endif
@@ -2371,6 +2483,19 @@ void FtpServer::closeTransfer()
 #else
   data.stop();
 #endif
+}
+
+void FtpServer::closeTransfer()
+{
+  uint32_t deltaT = (int32_t) ( millis() - millisBeginTrans );
+
+  // Capture filename before closing file to ensure callback gets valid name
+  String fname = FtpServer::_transferCallback ? getFileName(&file) : String("");
+
+  // Stop data connection and close file before sending response
+  file.close();
+
+  closeData();
 
   // The app pairs FTP_DOWNLOAD_START with this callback; an empty file or one done inside a
   // millisecond must close that pairing too, so it does not wait for the app's stall watchdog.
@@ -2394,7 +2519,11 @@ void FtpServer::closeTransfer()
 
 void FtpServer::abortTransfer()
 {
-  if( transferStage != FTP_Close )
+  if( transferStage == FTP_Custom )        // caller-driven transfer: finishCustom owns onEnd + response
+  {
+    finishCustom( CustomTransfer::TR_ABORTED );
+  }
+  else if( transferStage != FTP_Close )
   {
 	  if (FtpServer::_transferCallback && (transferStage == FTP_Retrieve || transferStage == FTP_Store)) {
 		  FtpServer::_transferCallback(FTP_TRANSFER_ERROR, getFileName(&file).c_str(), bytesTransfered);
