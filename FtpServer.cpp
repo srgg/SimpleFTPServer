@@ -403,13 +403,11 @@ void FtpServer::stepTransfer()
 		}
 	} else if (transferStage == FTP_List || transferStage == FTP_Nlst) // LIST or NLST
 			{
-		millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
 		if (!doList()) {
 			transferStage = FTP_Close;
 		}
 	} else if (transferStage == FTP_Mlsd)  // MLSD listing
 			{
-		millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
 		if (!doMlsd()) {
 
 			transferStage = FTP_Close;
@@ -493,7 +491,10 @@ uint8_t FtpServer::handleFTP() {
 #endif
 			if (pollCtrl && readChar() > 0)             // got response
 			{
+				const bool had_transfer = (transferStage != FTP_Close);
 				processCommand();
+				if (!had_transfer && transferStage != FTP_Close)
+					millisLastSend = millis();           // a transfer started: its stall window opens
 				if (cmdStage == FTP_Stop)
 					millisEndConnection = millis() + 1000L * FTP_AUTH_TIME_OUT; // wait authentication for 10 s.
 				else if (cmdStage < FTP_Cmd)
@@ -541,17 +542,31 @@ uint8_t FtpServer::handleFTP() {
 			}
 #endif
 		}
+		const bool was_transfer = (transferStage != FTP_Close);
 		stepTransfer();
 
+		// A transfer that ends this tick starts the command channel's idle clock, so a transfer
+		// that sat in a stall just under the limit, or sent nothing, is not followed by a 530.
+		if (was_transfer && transferStage == FTP_Close) {
+			millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
+		}
+
 		// Out of the chain above, whose tail this was: a running transfer always took its own
-		// branch, so the deadline was never reached. doRetrieve() waits a stalled peer out instead
-		// of aborting and refreshes the deadline only as it sends, which makes this the only end
-		// for a peer that is gone. The other transfer types are not bounded here.
-		const bool in_retrieve = (transferStage == FTP_Retrieve);
-		if (cmdStage > FTP_Client && (transferStage == FTP_Close || in_retrieve)
-				&& !((int32_t) (millisEndConnection - millis()) > 0)) {
+		// branch, so the deadline was never reached. RETR and the listings wait a stalled peer out
+		// instead of aborting and move the deadline only as they send (writeData()), which makes this
+		// the only end for a peer that is gone. They end after FTP_TRANSFER_STALL_TIMEOUT_MS without
+		// progress, as STOR does; FTP_TIME_OUT stays the bound of an idle command channel. STOR moves
+		// the deadline on receipt and is bounded in doStore().
+		const bool in_transfer = (transferStage == FTP_Retrieve || transferStage == FTP_List
+				|| transferStage == FTP_Nlst || transferStage == FTP_Mlsd);
+		// millisLastSend, not the command-time deadline: a NOOP on the command channel must not
+		// restart the window of a transfer whose data connection is shut.
+		const bool transfer_stalled = in_transfer
+				&& (int32_t) (millis() - millisLastSend) > (int32_t) FTP_TRANSFER_STALL_TIMEOUT_MS;
+		if (cmdStage > FTP_Client && (transfer_stalled || (transferStage == FTP_Close
+				&& !((int32_t) (millisEndConnection - millis()) > 0)))) {
 			DEBUG_PRINTLN(F("Timeout"));
-			if (in_retrieve) {
+			if (in_transfer) {
 				// NOT closeTransfer(): that answers 226. abortTransfer() replies 426 and fires
 				// FTP_TRANSFER_ERROR, which releases what the app took.
 				abortTransfer();
@@ -1997,7 +2012,11 @@ void FtpServer::buildMlsdLine(bool isDirectory, const char* dtStr, long fz, cons
 size_t FtpServer::writeData(const uint8_t* p, size_t len)
 {
   const size_t n = data.write( p, len );
-  if( n > 0 ) millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
+  if( n > 0 )
+  {
+    millisEndConnection = millis() + 1000L * FTP_TIME_OUT;
+    millisLastSend = millis();
+  }
   return n;
 }
 
