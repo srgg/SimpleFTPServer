@@ -1560,6 +1560,8 @@ bool FtpServer::dataConnected()
 {
   if( data.connected())
     return true;
+  if( FtpServer::_transferCallback && ( transferStage == FTP_Retrieve || transferStage == FTP_Store ))
+    FtpServer::_transferCallback( FTP_TRANSFER_ERROR, getFileName( &file ).c_str(), bytesTransfered );
   data.stop();
   client.println(F("426 Data connection closed. Transfer aborted") );
   transferStage = FTP_Close;
@@ -2348,15 +2350,17 @@ void FtpServer::closeTransfer()
   data.stop();
 #endif
 
+  // The app pairs FTP_DOWNLOAD_START with this callback; an empty file or one done inside a
+  // millisecond must close that pairing too, so it does not wait for the app's stall watchdog.
+  // A listing has no START, so it has nothing to close.
+  if (FtpServer::_transferCallback && (transferStage == FTP_Retrieve || transferStage == FTP_Store)) {
+    FtpServer::_transferCallback(FTP_TRANSFER_STOP, fname.c_str(), bytesTransfered);
+  }
+
   if( deltaT > 0 && bytesTransfered > 0 )
   {
 	  DEBUG_PRINT( F(" Transfer completed in ") ); DEBUG_PRINT( deltaT ); DEBUG_PRINTLN( F(" ms, ") );
 	  DEBUG_PRINT( bytesTransfered / deltaT ); DEBUG_PRINTLN( F(" kbytes/s") );
-
-	  if (FtpServer::_transferCallback) {
-		  FtpServer::_transferCallback(FTP_TRANSFER_STOP, fname.c_str(), bytesTransfered);
-	  }
-
 
     client.println(F("226-File successfully transferred") );
     client.print( F("226 ") ); client.print( deltaT ); client.print( F(" ms, ") );
@@ -2370,7 +2374,7 @@ void FtpServer::abortTransfer()
 {
   if( transferStage != FTP_Close )
   {
-	  if (FtpServer::_transferCallback) {
+	  if (FtpServer::_transferCallback && (transferStage == FTP_Retrieve || transferStage == FTP_Store)) {
 		  FtpServer::_transferCallback(FTP_TRANSFER_ERROR, getFileName(&file).c_str(), bytesTransfered);
 	  }
 
