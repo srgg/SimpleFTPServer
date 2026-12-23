@@ -380,6 +380,7 @@
 #elif(STORAGE_TYPE == STORAGE_SD_MMC)
 	#include <SPI.h>
 	#include <SD_MMC.h>
+	#include "ff.h"   // f_getfree: the card's size and free space in one read
 
 	#define STORAGE_MANAGER SD_MMC
   	#define FTP_FILE File
@@ -789,9 +790,30 @@ private:
               STORAGE_MANAGER.usedBytes()); // return bytes (previously shifted >>1)
   };
 #endif
-#elif STORAGE_TYPE == STORAGE_SD || STORAGE_TYPE == STORAGE_SD_MMC
+#elif STORAGE_TYPE == STORAGE_SD
   uint32_t capacity() { return true; };
   uint32_t free() { return true; };
+#elif STORAGE_TYPE == STORAGE_SD_MMC
+  // The card's total and free bytes from one f_getfree() read, false when it fails. "0:" is the
+  // drive SD_MMC's own totalBytes() and usedBytes() read; free space as their difference would be
+  // two reads, each answering a failure with 0, so a failed used read made the card read empty.
+  // 64-bit: a card over 4 GiB does not wrap.
+  static bool sdmmcSpace( uint64_t & total, uint64_t & avail ) {
+    FATFS * fs;
+    DWORD freeClusters;
+    if( f_getfree( "0:", &freeClusters, &fs ) != FR_OK || fs->n_fatent < 3 ) return false;
+#if FF_MAX_SS != FF_MIN_SS
+    const uint64_t cluster = (uint64_t) fs->csize * fs->ssize;
+#else
+    const uint64_t cluster = (uint64_t) fs->csize * FF_MAX_SS;
+#endif
+    total = cluster * ( fs->n_fatent - 2 );
+    avail = cluster * freeClusters;
+    return avail <= total;
+  };
+  // kB, the unit SITE FREE prints; 0 on a failed read.
+  uint32_t capacity() { uint64_t t, a; return sdmmcSpace( t, a ) ? (uint32_t)( t >> 10 ) : 0; };
+  uint32_t free() { uint64_t t, a; return sdmmcSpace( t, a ) ? (uint32_t)( a >> 10 ) : 0; };
 #elif STORAGE_TYPE == STORAGE_SEEED_SD
   uint32_t capacity() {
       return STORAGE_MANAGER.totalBytes(); // return bytes (previously shifted >>1)
