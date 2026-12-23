@@ -789,9 +789,15 @@ private:
               STORAGE_MANAGER.usedBytes()); // return bytes (previously shifted >>1)
   };
 #endif
-#elif STORAGE_TYPE == STORAGE_SD || STORAGE_TYPE == STORAGE_SD_MMC
+#elif STORAGE_TYPE == STORAGE_SD
   uint32_t capacity() { return true; };
   uint32_t free() { return true; };
+#elif STORAGE_TYPE == STORAGE_SD_MMC
+  // kB, the unit SITE FREE prints. totalBytes() and usedBytes() are 64-bit: a card over 4 GiB
+  // does not wrap, and a failed read gives 0 for both.
+  uint32_t capacity() { return (uint32_t)(STORAGE_MANAGER.totalBytes() >> 10); };
+  uint32_t free() { return (uint32_t)((STORAGE_MANAGER.totalBytes() -
+                                       STORAGE_MANAGER.usedBytes()) >> 10); };
 #elif STORAGE_TYPE == STORAGE_SEEED_SD
   uint32_t capacity() {
       return STORAGE_MANAGER.totalBytes(); // return bytes (previously shifted >>1)
