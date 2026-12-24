@@ -1615,14 +1615,25 @@ bool FtpServer::processCommand()
   {
     if( ParameterIs( "FREE" ))
     {
+      // Always kB: a uint32 count of kB covers 4 TiB. No figure when there is none to give.
+#if defined(FTP_SPACE_UNKNOWN)
+      // The backend has no size: permanent, so 504, not implemented for that parameter.
+      client.println( F("504 Free space unknown on this storage.") );
+#else
       uint32_t capa = capacity();
-      if(( capa >> 10 ) < 1000 ) { // less than 1 Giga
-        client.print( F("200 ") ); client.print( free() ); client.print( F(" kB free of ") );
+      uint32_t freeKB = free();
+#if defined(FTP_SPACE_IN_BYTES)
+      capa >>= 10;
+      freeKB >>= 10;
+#endif
+      if( capa == 0 || freeKB > capa ) {
+        // The size read failed (a card gone or not mounted): may pass, so 451, local error.
+        client.println( F("451 Free space unknown: the size read failed.") );
+      } else {
+        client.print( F("200 ") ); client.print( freeKB ); client.print( F(" kB free of ") );
         client.print( capa ); client.println( F(" kB capacity") );
-      }else {
-    	  client.print( F("200 ") ); client.print( ( free() >> 10 ) ); client.print( F(" MB free of ") );
-    	  client.print( ( capa >> 10 ) ); client.println( F(" MB capacity") );
       }
+#endif
     }
     else {
     	client.print( F("500 Unknown SITE command ") ); client.println( parameter );
