@@ -1,75 +1,28 @@
 # SimpleFTPServer with a command hook
 
-Fork of [xreef/SimpleFTPServer](https://github.com/xreef/SimpleFTPServer), based on the upstream
-release 3.0.5, for ESP32 applications. Upstream closed PR
-[#97](https://github.com/xreef/SimpleFTPServer/pull/97) (a command hook and caller-driven transfers)
-without merging it, for the footprint of the smallest boards it supports. The applications this fork
-serves need the hook, so the fork keeps it. The maintainer's reason, in his words
-([comment](https://github.com/xreef/SimpleFTPServer/pull/97#issuecomment-6230601518)):
+ESP32-focused fork of [xreef/SimpleFTPServer](https://github.com/xreef/SimpleFTPServer), based on v3.0.5.
 
-> SimpleFTPServer is designed to maintain a minimal static SRAM and Flash footprint across very
-> constrained targets — including 8-bit AVR boards like the Arduino Uno and Mega 2560 (2–8 KB SRAM) —
-> without adding facade classes, extra per-instance function pointers, or cooperative transfer state
-> machines. Because this architectural extension goes beyond the lightweight scope of the core
-> library, I won't be merging it into `main`, but it is a great fit for a specialized fork or wrapper
-> targeting ESP32 applications.
+This fork exists because the command hook and caller-driven transfers proposed in
+[PR #97](https://github.com/xreef/SimpleFTPServer/pull/97) were not accepted upstream to preserve the
+small memory footprint required by constrained boards ([maintainer's comment](https://github.com/xreef/SimpleFTPServer/pull/97#issuecomment-6230601518)).
+Our ESP32 applications need this functionality.
 
-The fork is 3.0.5 plus one commit per problem, listed below, and the hook, described after the list.
+The fork also includes bug fixes, one commit per problem; `REST` takes two.
 
-Tested: ESP32-S3, Arduino-ESP32, `STORAGE_SD_MMC`, `NETWORK_ESP32`. Not tested: every other
-platform, network class and storage backend; AVR boards pay the hook's extra instance fields and a
-listing line buffer (`FTP_LIST_LINE_SIZE` bytes per server instance).
-
-<details>
-<summary>Problems fixed</summary>
-
-Each row fails in 3.0.5 as released. They were measured on an ESP32-S3 with an SD card
-(`STORAGE_SD_MMC`, `NETWORK_ESP32`), served over WiFi. Two earlier upstream pull requests carried part
-of this: PR [#98](https://github.com/xreef/SimpleFTPServer/pull/98) was closed after two of its fixes
-went into 3.0.3 (the filename capture in `closeTransfer()` and the `readChar()` bounds check), and the
-rest was not merged; PR [#100](https://github.com/xreef/SimpleFTPServer/pull/100) was closed after the
-short-write rewind went into 3.0.3, and the aligned re-read was not adopted. The rows for the shut TCP
-window and for aligned reads carry those leftovers.
-
-| Problem in 3.0.5 | Fix | Commit |
-| --- | --- | --- |
-| **No real file time in `MLSD`, `MLST` and `MDTM` on `STORAGE_SD_MMC`.** `MLSD` sends `Modify=19700101000000` for every entry, though `LIST` prints the real time. `getFileModTime()` returns true without writing the date and time, so `MLST` and `MDTM` format zeros as `19800000000000`, a month 00 and day 00 that RFC 3659 does not allow. | `MLSD` and `MLST` send `getLastWrite()` in UTC, and `MDTM` converts the same time. A time before 1980-01-01, which no FAT entry holds, leaves the `Modify` fact out of `MLSD` and `MLST` and answers `550` to `MDTM`. The comparison assumes `TZ` is UTC, because ESP-IDF builds `getLastWrite()` with `mktime()`. | [`fce3d34`](https://github.com/srgg/SimpleFTPServer/commit/fce3d34) |
-| **`EPSV` reply lost behind a router.** The `229 Entering Extended Passive Mode (\|\|\|port\|)` line leaves in three `print()` calls. Behind a MikroTik access point the first segment, `229 Entering Extended Passive Mode (\|\|\|`, never reached the client, so the client never learned the data port and `LIST` timed out. Which device drops the segment was not isolated. | The reply is formatted into a buffer and sent in one write. | [`cda05a4`](https://github.com/srgg/SimpleFTPServer/commit/cda05a4) |
-| **A second transfer started during a transfer.** `dataConnect()` returns at once on an open data connection, so a second `RETR`, `LIST` or `STOR` overwrote the running transfer's file and directory, `PASV`, `EPSV` and `PORT` stopped its data socket, and its end was never reported. A client that closed the data connection and sent its next command at once got that reply out of order. | `RETR`, `LIST`, `NLST`, `MLSD`, `STOR`, `APPE`, `PASV`, `EPSV` and `PORT` answer `425 Transfer in progress` while a transfer runs. A transfer whose data connection is closed ends first, so its `226` or `426` precedes the next reply. | [`0de99c6`](https://github.com/srgg/SimpleFTPServer/commit/0de99c6) |
-| **Unaligned `RETR` reads.** After a short-write rewind or a `REST` the file offset is not a multiple of 4, and an unaligned read costs ESP32 `sdmmc_read_sectors()` a 512-byte DMA bounce buffer per sector. | The read lands at `buf + (offset & 3)`, so whole sectors are aligned. | [`64ef800`](https://github.com/srgg/SimpleFTPServer/commit/64ef800)<br>PR [#100](https://github.com/xreef/SimpleFTPServer/pull/100) |
-| **`FF_MAX_LFN` defined twice.** `FtpServer.h` and the framework's FatFs `ffconf.h` both define it. A translation unit that includes both fails under `-Werror`, and the later definition sizes the FTP path buffers. | The header takes FatFs's value when it is already defined, in either include order. | [`f66a205`](https://github.com/srgg/SimpleFTPServer/commit/f66a205) |
-| **A shut TCP window ended `RETR` and spoiled listings.** A zero-byte write is a transmit buffer that was short for a moment, not a departed peer, but `RETR` ended on it. A listing entry left in up to nine `print()` calls, so a window that shut mid-entry left half a line in the stream with the directory cursor already past it. | `RETR` keeps the unsent end of the block in `buf` and sends it first on the next round: no second blocking write, no card read per retry. A listing renders an entry once and resumes it. Their writes go through one function that moves the idle deadline. | [`c1bf907`](https://github.com/srgg/SimpleFTPServer/commit/c1bf907)<br>PR [#98](https://github.com/xreef/SimpleFTPServer/pull/98) |
-| **Nothing bounded a stalled `RETR` or listing.** Only `STOR` honoured `FTP_TRANSFER_STALL_TIMEOUT_MS`. The others ended at `FTP_TIME_OUT`, the idle bound of the command channel (five minutes by default), and a `NOOP` on the control connection restarted that bound. A transfer that ended after a long stall was followed by `530 Timeout` right after its `226`. | `RETR` and the listings end with `426` after `FTP_TRANSFER_STALL_TIMEOUT_MS` (10 s by default) without a byte sent, counted from the last byte, not from the last command. The idle clock restarts when a transfer ends. `FTP_TRANSFER_STALL_BOUNDS_ALL` is defined, so a program can check the library holds the bound. | [`ecf3dbb`](https://github.com/srgg/SimpleFTPServer/commit/ecf3dbb) |
-| **`226` for a truncated file.** `doRetrieve()` fell through to `closeTransfer()` when `file.read()` returned 0 or less, so a read error or an early end of file answered `226`. | The transfer aborts with `426` unless the whole file was sent. | [`e7c8a27`](https://github.com/srgg/SimpleFTPServer/commit/e7c8a27) |
-| **The application was not told that a transfer ended.** `closeTransfer()` sent `FTP_TRANSFER_STOP` only when time and bytes were both non-zero, and a dropped data connection sent no callback. A listing fired the callbacks too, with a closed file's name and no start to pair with. | `FTP_TRANSFER_STOP` and `FTP_TRANSFER_ERROR` fire once for every `RETR` and `STOR` end, and for nothing else. | [`09db690`](https://github.com/srgg/SimpleFTPServer/commit/09db690) |
-| **`end()` left a transfer open.** With the control socket already dead (WiFi dropped mid-`RETR`), `end()` reset the state without closing the file or telling the application. With a client, `FTP_DISCONNECT` fired twice. | `end()` aborts a live transfer when there is no client, and fires `FTP_DISCONNECT` once. | [`eea9809`](https://github.com/srgg/SimpleFTPServer/commit/eea9809) |
-| **No card size or free space on `STORAGE_SD_MMC`.** `capacity()` and `free()` return `true`, so `SITE FREE` answers `200 1 kB free of 1 kB capacity` and the `FTP_FREE_SPACE_CHANGE` callback carries 1. | Both return kB from `totalBytes()` and `usedBytes()`, which are 64-bit, so a card over 4 GiB does not wrap. `usedBytes()` calls `f_getfree()`; its time on a large card was not measured. | [`98cca86`](https://github.com/srgg/SimpleFTPServer/commit/98cca86) |
-| **A file of 2 GiB or more listed with a negative size.** Sizes went through `long`, 32 bits on Xtensa, and out through `%ld`: a 4 294 901 760 B file read `-65536` in `LIST`, `MLSD`, `MLST`, `SIZE` and the `150` reply. | They go through `unsigned long` and `%lu`. A client that reads the size to verify a copy now sees the file's length. | [`2421eb2`](https://github.com/srgg/SimpleFTPServer/commit/2421eb2) |
-| **`REST` at 2 GiB or more read the wrong bytes.** The offset went through `atol`, a signed 32-bit `long` on Xtensa, so every offset from 2 GiB read at one position: on a 4 294 901 760 B file, `REST 2147483648` and `REST 2147483649` each followed by `RETR` returned the same first 16 bytes, with the right length. A resume past 2 GiB wrote wrong data under the right size. | An offset of 2 GiB or more is refused with `501 REST offset must be below 2147483648 (2 GiB).` Read as unsigned, it reaches `fseek`, whose `long` offset and the VFS `lseek`'s `off_t` are both signed 32 bits: the transfer closed with no byte after `150`. A refused `REST` also clears an earlier one, so the next `RETR` starts at 0, and so does a `STOR`, an `APPE`, a custom transfer or a `RETR` answered `450` before it. A file of 2 GiB or more still downloads whole from the start, and so does a read that begins below 2 GiB and crosses it; only a restart at or past 2 GiB is refused. Run on a board: `REST 2147483648` answers `501`, and a `RETR` after `REST 1000` and a custom transfer starts at 0. | [`8fd4694`](https://github.com/srgg/SimpleFTPServer/commit/8fd4694)<br>[`6e236a8`](https://github.com/srgg/SimpleFTPServer/commit/6e236a8) |
-
-</details>
-
-Behaviour changes to know before upgrading from 3.0.5: a second transfer is refused instead of
-overwriting the first; a stalled `RETR` or listing ends after `FTP_TRANSFER_STALL_TIMEOUT_MS`, which
-ends the session (the client logs in again); a zero-byte write is waited out up to that timeout
-instead of ending the transfer. On `NETWORK_WiFiNINA` and `NETWORK_WiFiS3` this replaces the 3.0.5
-retry of `data.write()` for up to 2000 ms and its `426` on a zero-byte write in `doRetrieve()`; the
-replacement was not run on those boards.
+**Tested on:** ESP32-S3, Arduino-ESP32, `STORAGE_SD_MMC`, `NETWORK_ESP32`.
+Other platforms and backends are untested.
 
 ## Command hook extension
 
-The text from here to "Compatibility" is the description of upstream PR
-[#97](https://github.com/xreef/SimpleFTPServer/pull/97) as submitted, headings one level down. It
-describes the hook alone: the hook is additive to 3.0.5, while the fixes above change behaviour as
-listed. The hook's commit is [`8e95589`](https://github.com/srgg/SimpleFTPServer/commit/8e95589).
+Originally proposed in PR #97; implemented in [`8e95589`](https://github.com/srgg/SimpleFTPServer/commit/8e95589).
 
 ### Problem
 
-Applications currently have no way to influence how the server handles individual FTP commands.
+In 3.0.5, applications have no way to influence how the server handles individual FTP commands.
 
 The existing `setCallback` and `setTransferCallback` APIs are invoked only after a command has already been processed and return `void`. They are useful for observing server activity, but they cannot modify, reject, or replace command handling.
 
-As a result, several common extension scenarios are currently impossible or require patching the server implementation:
+As a result, several common extension scenarios are impossible in 3.0.5 or require patching the server implementation:
 
 * **Reject a command** — refuse selected verbs, for example to run a read-only server.
 * **Rewrite a command** — alias one command to another while reusing the built-in handler.
@@ -79,9 +32,9 @@ As a result, several common extension scenarios are currently impossible or requ
 
 ### Proposal
 
-This PR introduces an optional command hook that gives applications control over the handling of individual FTP commands.
+The optional command hook gives applications control over individual FTP commands.
 
-The hook is fully backward-compatible. If no hook is registered, the server behaves exactly as it does today.
+The hook itself is additive: without a registered hook, command handling is unchanged by the extension.
 
 ### API
 
@@ -259,9 +212,9 @@ int sendChunk(void* ctx, Client& data) {
   return (int)n; // >0 sent, 0 retry later
 }
 
-const char* onEnd(void*, TransferResult r) {
+const char* onEnd(void*, CustomTransfer::TransferResult r) {
   // Cleanup runs exactly once.
-  return (r == TR_DONE) ? "226 Report sent." : nullptr;
+  return (r == CustomTransfer::TR_DONE) ? "226 Report sent." : nullptr;
 }
 
 static const CustomTransfer REPORT = {
@@ -287,11 +240,52 @@ void onCommand(FtpResponse& res, const char* command, const char* parameter) {
 ftp.setCommandHandler(&onCommand);
 ```
 
-### Compatibility
+## Bug fixes
 
-This change is purely additive.
+<details>
+<summary>Problem details and commits</summary>
 
-No existing function signatures change, and when no command hook is installed the server behavior is unchanged.
+Each row fails in 3.0.5 as released. They were measured on an ESP32-S3 with an SD card
+(`STORAGE_SD_MMC`, `NETWORK_ESP32`), served over WiFi. Two earlier upstream pull requests carried part
+of this: PR [#98](https://github.com/xreef/SimpleFTPServer/pull/98) was closed after two of its fixes
+went into 3.0.3 (the filename capture in `closeTransfer()` and the `readChar()` bounds check), and the
+rest was not merged; PR [#100](https://github.com/xreef/SimpleFTPServer/pull/100) was closed after the
+short-write rewind went into 3.0.3, and the aligned re-read was not adopted. The rows for the shut TCP
+window and for aligned reads carry those leftovers.
+
+| Problem in 3.0.5 | Fix | Commit |
+| --- | --- | --- |
+| **No real file time in `MLSD`, `MLST` and `MDTM` on `STORAGE_SD_MMC`.** `MLSD` sends `Modify=19700101000000` for every entry, though `LIST` prints the real time. `getFileModTime()` returns true without writing the date and time, so `MLST` and `MDTM` format zeros as `19800000000000`, a month 00 and day 00 that RFC 3659 does not allow. | `MLSD` and `MLST` send `getLastWrite()` in UTC, and `MDTM` converts the same time. A time before 1980-01-01, which no FAT entry holds, leaves the `Modify` fact out of `MLSD` and `MLST` and answers `550` to `MDTM`. The comparison assumes `TZ` is UTC, because ESP-IDF builds `getLastWrite()` with `mktime()`. | [`fce3d34`](https://github.com/srgg/SimpleFTPServer/commit/fce3d34) |
+| **`EPSV` reply lost behind a router.** The `229 Entering Extended Passive Mode (\|\|\|port\|)` line leaves in three `print()` calls. Behind a MikroTik access point the first segment, `229 Entering Extended Passive Mode (\|\|\|`, never reached the client, so the client never learned the data port and `LIST` timed out. Which device drops the segment was not isolated. | The reply is formatted into a buffer and sent in one write. | [`cda05a4`](https://github.com/srgg/SimpleFTPServer/commit/cda05a4) |
+| **A second transfer started during a transfer.** `dataConnect()` returns at once on an open data connection, so a second `RETR`, `LIST` or `STOR` overwrote the running transfer's file and directory, `PASV`, `EPSV` and `PORT` stopped its data socket, and its end was never reported. A client that closed the data connection and sent its next command at once got that reply out of order. | `RETR`, `LIST`, `NLST`, `MLSD`, `STOR`, `APPE`, `PASV`, `EPSV` and `PORT` answer `425 Transfer in progress` while a transfer runs. A transfer whose data connection is closed ends first, so its `226` or `426` precedes the next reply. | [`0de99c6`](https://github.com/srgg/SimpleFTPServer/commit/0de99c6) |
+| **Unaligned `RETR` reads.** After a short-write rewind or a `REST` the file offset is not a multiple of 4, and an unaligned read costs ESP32 `sdmmc_read_sectors()` a 512-byte DMA bounce buffer per sector. | The read lands at `buf + (offset & 3)`, so whole sectors are aligned. | [`64ef800`](https://github.com/srgg/SimpleFTPServer/commit/64ef800)<br>PR [#100](https://github.com/xreef/SimpleFTPServer/pull/100) |
+| **`FF_MAX_LFN` defined twice.** `FtpServer.h` and the framework's FatFs `ffconf.h` both define it. A translation unit that includes both fails under `-Werror`, and the later definition sizes the FTP path buffers. | The header takes FatFs's value when it is already defined, in either include order. | [`f66a205`](https://github.com/srgg/SimpleFTPServer/commit/f66a205) |
+| **A shut TCP window ended `RETR` and spoiled listings.** A zero-byte write is a transmit buffer that was short for a moment, not a departed peer, but `RETR` ended on it. A listing entry left in up to nine `print()` calls, so a window that shut mid-entry left half a line in the stream with the directory cursor already past it. | `RETR` keeps the unsent end of the block in `buf` and sends it first on the next round: no second blocking write, no card read per retry. A listing renders an entry once and resumes it. Their writes go through one function that moves the idle deadline. | [`c1bf907`](https://github.com/srgg/SimpleFTPServer/commit/c1bf907)<br>PR [#98](https://github.com/xreef/SimpleFTPServer/pull/98) |
+| **Nothing bounded a stalled `RETR` or listing.** Only `STOR` honoured `FTP_TRANSFER_STALL_TIMEOUT_MS`. The others ended at `FTP_TIME_OUT`, the idle bound of the command channel (five minutes by default), and a `NOOP` on the control connection restarted that bound. A transfer that ended after a long stall was followed by `530 Timeout` right after its `226`. | `RETR` and the listings end with `426` after `FTP_TRANSFER_STALL_TIMEOUT_MS` (10 s by default) without a byte sent, counted from the last byte, not from the last command. The idle clock restarts when a transfer ends. `FTP_TRANSFER_STALL_BOUNDS_ALL` is defined, so a program can check the library holds the bound. | [`ecf3dbb`](https://github.com/srgg/SimpleFTPServer/commit/ecf3dbb) |
+| **`226` for a truncated file.** `doRetrieve()` fell through to `closeTransfer()` when `file.read()` returned 0 or less, so a read error or an early end of file answered `226`. | The transfer aborts with `426` unless the whole file was sent. | [`e7c8a27`](https://github.com/srgg/SimpleFTPServer/commit/e7c8a27) |
+| **The application was not told that a transfer ended.** `closeTransfer()` sent `FTP_TRANSFER_STOP` only when time and bytes were both non-zero, and a dropped data connection sent no callback. A listing fired the callbacks too, with a closed file's name and no start to pair with. | `FTP_TRANSFER_STOP` and `FTP_TRANSFER_ERROR` fire once for every `RETR` and `STOR` end, and for nothing else. | [`09db690`](https://github.com/srgg/SimpleFTPServer/commit/09db690) |
+| **`end()` left a transfer open.** With the control socket already dead (WiFi dropped mid-`RETR`), `end()` reset the state without closing the file or telling the application. With a client, `FTP_DISCONNECT` fired twice. | `end()` aborts a live transfer when there is no client, and fires `FTP_DISCONNECT` once. | [`eea9809`](https://github.com/srgg/SimpleFTPServer/commit/eea9809) |
+| **No card size or free space on `STORAGE_SD_MMC`.** `capacity()` and `free()` return `true`, so `SITE FREE` answers `200 1 kB free of 1 kB capacity` and the `FTP_FREE_SPACE_CHANGE` callback carries 1. | Both return kB from `totalBytes()` and `usedBytes()`, which are 64-bit, so a card over 4 GiB does not wrap. `usedBytes()` calls `f_getfree()`; its time on a large card was not measured. | [`98cca86`](https://github.com/srgg/SimpleFTPServer/commit/98cca86) |
+| **A file of 2 GiB or more listed with a negative size.** Sizes went through `long`, 32 bits on Xtensa, and out through `%ld`: a 4 294 901 760 B file read `-65536` in `LIST`, `MLSD`, `MLST`, `SIZE` and the `150` reply. | They go through `unsigned long` and `%lu`. A client that reads the size to verify a copy now sees the file's length. | [`2421eb2`](https://github.com/srgg/SimpleFTPServer/commit/2421eb2) |
+| **`REST` at 2 GiB or more read the wrong bytes.** The offset went through `atol`, a signed 32-bit `long` on Xtensa, so every offset from 2 GiB read at one position: on a 4 294 901 760 B file, `REST 2147483648` and `REST 2147483649` each followed by `RETR` returned the same first 16 bytes, with the right length. A resume past 2 GiB wrote wrong data under the right size. | An offset of 2 GiB or more is refused with `501 REST offset must be below 2147483648 (2 GiB).` Read as unsigned, it reaches `fseek`, whose `long` offset and the VFS `lseek`'s `off_t` are both signed 32 bits: the transfer closed with no byte after `150`. A refused `REST` also clears an earlier one, so the next `RETR` starts at 0, and so does a `STOR`, an `APPE`, a custom transfer or a `RETR` answered `450` before it. A file of 2 GiB or more still downloads whole from the start, and so does a read that begins below 2 GiB and crosses it; only a restart at or past 2 GiB is refused. Run on a board: `REST 2147483648` answers `501`, and a `RETR` after `REST 1000` and a custom transfer starts at 0. | [`8fd4694`](https://github.com/srgg/SimpleFTPServer/commit/8fd4694)<br>[`6e236a8`](https://github.com/srgg/SimpleFTPServer/commit/6e236a8) |
+
+</details>
+
+## Compatibility and upgrade notes
+
+The hook is additive: existing function signatures are unchanged. The fork's bug fixes, however,
+change some behavior compared with v3.0.5:
+
+- A second transfer is refused rather than replacing an active transfer.
+- A stalled `RETR` or directory listing ends after `FTP_TRANSFER_STALL_TIMEOUT_MS`, closing the session and requiring the client to log in again.
+- Zero-byte writes are retried until the stall timeout rather than immediately aborting the transfer.
+
+On `NETWORK_WiFiNINA` and `NETWORK_WiFiS3`, the new timeout handling replaces the upstream
+2-second `data.write()` retry and subsequent `426` on a zero-byte write in `doRetrieve()`.
+Neither backend has been tested.
+
+The fork adds per-instance state and a listing buffer (`FTP_LIST_LINE_SIZE` bytes per server instance).
+This overhead also applies to constrained targets such as AVR boards.
 
 ---
 
