@@ -1098,7 +1098,7 @@ bool FtpServer::processCommand()
         {
           if( openFile( path, FTP_FILE_READ ))
           {
-            client.print( F(";Size=") ); client.print( long( fileSize( file )) );
+            client.print( F(";Size=") ); client.print( (unsigned long) fileSize( file ) );
             file.close();
           }
         }
@@ -1141,15 +1141,15 @@ bool FtpServer::processCommand()
       } else if( dataConnect( false ))
       {
         file.seek(0);
-    	  DEBUG_PRINT( F(" Sending ") ); DEBUG_PRINT( parameter ); DEBUG_PRINT( F(" size ") ); DEBUG_PRINTLN( long( fileSize( file ))  );
+    	  DEBUG_PRINT( F(" Sending ") ); DEBUG_PRINT( parameter ); DEBUG_PRINT( F(" size ") ); DEBUG_PRINTLN( (unsigned long) fileSize( file )  );
 
 		  if (FtpServer::_transferCallback) {
-			  FtpServer::_transferCallback(FTP_DOWNLOAD_START, parameter,  long( fileSize( file )));
+			  FtpServer::_transferCallback(FTP_DOWNLOAD_START, parameter,  (unsigned long) fileSize( file ));
 		  }
 
 
         client.print( F("150-Connected to port ") ); client.println( dataPort );
-        client.print( F("150 ") ); client.print( long( fileSize( file )) ); client.println( F(" bytes to download") );
+        client.print( F("150 ") ); client.print( (unsigned long) fileSize( file ) ); client.println( F(" bytes to download") );
         millisBeginTrans = millis();
         bytesTransfered = 0;
         retrTailLen = 0;
@@ -1471,7 +1471,7 @@ bool FtpServer::processCommand()
         client.print( F("450 Can't open ") ); client.println( parameter );
       } else
       {
-        client.print( F("213 ") ); client.println( long( fileSize( file )) );
+        client.print( F("213 ") ); client.println( (unsigned long) fileSize( file ) );
         file.close();
       }
     }
@@ -1914,10 +1914,10 @@ bool FtpServer::doStore()
 // any of it is sent is what lets a caller resume a partial write: nine separate print()
 // calls could not, and each of them burns the socket's whole write budget again when the
 // peer's window is shut.
-size_t generateFileLine(char* out, size_t outSize, bool isDirectory, const char* fn, long fz, const char* time, const char* user) {
-	const int n = snprintf(out, outSize, "%s\t%s\t%ld\t%s\t%s\r\n",
+size_t generateFileLine(char* out, size_t outSize, bool isDirectory, const char* fn, unsigned long fz, const char* time, const char* user) {
+	const int n = snprintf(out, outSize, "%s\t%s\t%lu\t%s\t%s\r\n",
 			isDirectory ? "drwxrwsr-x\t2" : "-rw-rw-r--\t1",
-			user, isDirectory ? 4096L : fz, time, fn);
+			user, isDirectory ? 4096UL : fz, time, fn);
 	return n < 0 ? 0 : (size_t) n;
 }
 
@@ -1974,7 +1974,7 @@ String makeDateTimeStrList(time_t ft, bool dateContracted = false)
 }
 
 // https://files.stairways.com/other/ftp-list-specs-info.txt
-size_t generateFileLine(char* out, size_t outSize, bool isDirectory, const char* fn, long fz, time_t time, const char* user) {
+size_t generateFileLine(char* out, size_t outSize, bool isDirectory, const char* fn, unsigned long fz, time_t time, const char* user) {
 	return generateFileLine(out, outSize, isDirectory, fn, fz, makeDateTimeStrList(time).c_str(), user);
 }
 #endif
@@ -1997,7 +1997,7 @@ uint16_t FtpServer::finishListLine(int rendered)
 
 // Renders one listing entry into listLine. Callers hand over the values their storage backend
 // exposes; the wire format is the backend-independent part.
-void FtpServer::buildListLine(bool isNlst, bool isDirectory, const char* fn, long fz, const char* time)
+void FtpServer::buildListLine(bool isNlst, bool isDirectory, const char* fn, unsigned long fz, const char* time)
 {
   const int n = isNlst ? snprintf( listLine, sizeof( listLine ), "%s\r\n", fn )
                        : (int) generateFileLine( listLine, sizeof( listLine ), isDirectory, fn, fz, time, this->user );
@@ -2006,18 +2006,18 @@ void FtpServer::buildListLine(bool isNlst, bool isDirectory, const char* fn, lon
 }
 
 #if defined(ESP32) || defined(ESP8266) || defined(ARDUINO_ARCH_RP2040)   // where makeDateTimeStrList() exists
-void FtpServer::buildListLine(bool isNlst, bool isDirectory, const char* fn, long fz, time_t time)
+void FtpServer::buildListLine(bool isNlst, bool isDirectory, const char* fn, unsigned long fz, time_t time)
 {
   buildListLine( isNlst, isDirectory, fn, fz, makeDateTimeStrList( time ).c_str());
 }
 #endif
 
-void FtpServer::buildMlsdLine(bool isDirectory, const char* dtStr, long fz, const char* fn)
+void FtpServer::buildMlsdLine(bool isDirectory, const char* dtStr, unsigned long fz, const char* fn)
 {
   // A null dtStr sends no Modify fact: RFC 3659 makes every fact optional.
-  const int n = dtStr ? snprintf( listLine, sizeof( listLine ), "Type=%s;Modify=%s;Size=%ld; %s\r\n",
+  const int n = dtStr ? snprintf( listLine, sizeof( listLine ), "Type=%s;Modify=%s;Size=%lu; %s\r\n",
                                   isDirectory ? "dir" : "file", dtStr, fz, fn )
-                      : snprintf( listLine, sizeof( listLine ), "Type=%s;Size=%ld; %s\r\n",
+                      : snprintf( listLine, sizeof( listLine ), "Type=%s;Size=%lu; %s\r\n",
                                   isDirectory ? "dir" : "file", fz, fn );
   listLineLen = finishListLine( n );
   DEBUG_PRINT( listLine );
@@ -2073,12 +2073,12 @@ bool FtpServer::doList()
 
 #ifdef ESP8266
 	  String fn = dir.fileName();
-	  long fz = long( dir.fileSize());
+	  unsigned long fz = (unsigned long) dir.fileSize();
 	  if (fn[0]=='/') { fn.remove(0, fn.lastIndexOf("/")+1); }
 	  time_t time = dir.fileTime();
 	  buildListLine( isNlst, false, fn.c_str(), fz, time );
 #else
-	  long fz = long( fileDir.size());
+	  unsigned long fz = (unsigned long) fileDir.size();
 	  const char* fnC = fileDir.name();
 	  const char* fn;
 	  if ( fnC[0] == '/' ) {
@@ -2110,7 +2110,7 @@ bool FtpServer::doList()
   {
 
 	#if defined(ESP8266) || defined(ARDUINO_ARCH_RP2040)
-		long fz = long( dir.fileSize());
+		unsigned long fz = (unsigned long) dir.fileSize();
 //		  const char* fn = dir.fileName().c_str();
 		String aza = dir.fileName();
 		  const char* fn = aza.c_str(); //Serial.printf("test %s ", fn);
@@ -2126,9 +2126,9 @@ bool FtpServer::doList()
 		}else{
 			fn = fnC;
 		}
-	long fz = fileDir.size();
+	unsigned long fz = fileDir.size();
 	#else
-		long fz = long( fileDir.size());
+		unsigned long fz = (unsigned long) fileDir.size();
 		const char* fn = fileDir.name();
 
 //		data.print( long( fileDir.size()) );
@@ -2159,9 +2159,9 @@ bool FtpServer::doList()
 
 #if STORAGE_TYPE == STORAGE_SD_MMC
 		time_t time = fileDir.getLastWrite();
-		buildListLine( isNlst, fileDir.isDirectory(), fn.c_str(), long( fileDir.size()), time );
+		buildListLine( isNlst, fileDir.isDirectory(), fn.c_str(), (unsigned long) fileDir.size(), time );
 #else
-		buildListLine( isNlst, fileDir.isDirectory(), fn.c_str(), long( fileDir.size()), "Jan 01 00:00" );
+		buildListLine( isNlst, fileDir.isDirectory(), fn.c_str(), (unsigned long) fileDir.size(), "Jan 01 00:00" );
 #endif
 
 		sendListLine();
@@ -2175,7 +2175,7 @@ bool FtpServer::doList()
 		String fn = dir.fileName();
 		if (fn[0]=='/') { fn.remove(0, fn.lastIndexOf("/")+1); }
 
-	buildListLine( isNlst, dir.isDir(), fn.c_str(), long( dir.fileSize()), "Jan 01 00:00" );
+	buildListLine( isNlst, dir.isDir(), fn.c_str(), (unsigned long) dir.fileSize(), "Jan 01 00:00" );
 
     sendListLine();
     return true;
@@ -2185,7 +2185,7 @@ bool FtpServer::doList()
   {
 	char nameBuf[ FTP_CWD_SIZE ];
 	file.getName( nameBuf, sizeof( nameBuf ));
-	buildListLine( isNlst, file.isDir(), nameBuf, long( fileSize( file )), "Jan 01 00:00" );
+	buildListLine( isNlst, file.isDir(), nameBuf, (unsigned long) fileSize( file ), "Jan 01 00:00" );
     file.close();
     sendListLine();
     return true;
@@ -2248,11 +2248,11 @@ bool FtpServer::doMlsd()
 	#if ESP8266
 		String fn = dir.fileName();
 		fn.remove(0, fn.lastIndexOf("/")+1);
-		long fz = dir.fileSize();
+		unsigned long fz = dir.fileSize();
 	#else
 		String fn = fileDir.name();
 		fn.remove(0, fn.lastIndexOf("/")+1);
-		long fz = fileDir.size();
+		unsigned long fz = fileDir.size();
 	#endif
 
 		buildMlsdLine( false, dtStr, fz, fn.c_str());
@@ -2291,18 +2291,18 @@ bool FtpServer::doMlsd()
 
 	#if defined(ESP8266) || defined(ARDUINO_ARCH_RP2040)
 		String fn = dir.fileName();
-		long fz = dir.fileSize();
+		unsigned long fz = dir.fileSize();
 		bool isDirEntry = dir.isDirectory();
 	#elif STORAGE_TYPE == STORAGE_SEEED_SD
 		String fn = fileDir.name();
 		fn.remove(0, strlen(dir.name()));
 		if (fn[0]=='/') { fn.remove(0, fn.lastIndexOf("/")+1); }
-		long fz = fileDir.size();
+		unsigned long fz = fileDir.size();
 		bool isDirEntry = fileDir.isDirectory();
 	#else
 		String fn = fileDir.name();
 		fn.remove(0, fn.lastIndexOf("/")+1);
-		long fz = fileDir.size();
+		unsigned long fz = fileDir.size();
 		bool isDirEntry = fileDir.isDirectory();
 	#endif
 		buildMlsdLine( isDirEntry, dtStr, fz, fn.c_str());
@@ -2336,7 +2336,7 @@ bool FtpServer::doMlsd()
 
 		// Use fileDir.size() for file size and avoid redeclaring fz twice
 
-		long fz = fileDir.size();
+		unsigned long fz = fileDir.size();
 		String fn = fileDir.name();
 		fn.remove(0, fn.lastIndexOf("/")+1);
 
@@ -2353,7 +2353,7 @@ bool FtpServer::doMlsd()
     char dtStr[ 15 ];
     String fn = dir.fileName();
     buildMlsdLine( dir.isDir(), makeDateTimeStr( dtStr, dir.fileModDate(), dir.fileModTime()),
-                   long( dir.fileSize()), fn.c_str());
+                   (unsigned long) dir.fileSize(), fn.c_str());
     sendListLine();
     return true;
   }
@@ -2370,7 +2370,7 @@ bool FtpServer::doMlsd()
 		  char nameBuf[ FTP_CWD_SIZE ];
 		  file.getName( nameBuf, sizeof( nameBuf ));
 		  buildMlsdLine( file.isDir(), makeDateTimeStr( dtStr, filelwd, filelwt ),
-		                 long( fileSize( file )), nameBuf );
+		                 (unsigned long) fileSize( file ), nameBuf );
 		  sendListLine();
     }
     file.close();

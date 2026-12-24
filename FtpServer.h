@@ -626,9 +626,9 @@ private:
   // non-zero take is what pushes the idle deadline out — so no transfer path can send bytes
   // without the deadline noticing, or move the deadline without sending any.
   size_t  writeData(const uint8_t* p, size_t len);
-  void    buildListLine(bool isNlst, bool isDirectory, const char* fn, long fz, const char* time);
-  void    buildListLine(bool isNlst, bool isDirectory, const char* fn, long fz, time_t time);
-  void    buildMlsdLine(bool isDirectory, const char* dtStr, long fz, const char* fn);
+  void    buildListLine(bool isNlst, bool isDirectory, const char* fn, unsigned long fz, const char* time);
+  void    buildListLine(bool isNlst, bool isDirectory, const char* fn, unsigned long fz, time_t time);
+  void    buildMlsdLine(bool isDirectory, const char* dtStr, unsigned long fz, const char* fn);
   uint16_t finishListLine(int rendered);
   void    closeTransfer();
   void    abortTransfer();
