@@ -860,6 +860,8 @@ private:
   uint32_t fileSize( FTP_FILE & file );
 
 #if STORAGE_TYPE == STORAGE_SPIFFS || STORAGE_TYPE == STORAGE_LITTLEFS
+  // capacity() and free() return bytes: SITE FREE shifts them to kB.
+  #define FTP_SPACE_IN_BYTES
 #if defined(ESP8266) || defined(ARDUINO_ARCH_RP2040)
   uint32_t capacity() {
 	  FSInfo fi;
@@ -883,6 +885,8 @@ private:
   };
 #endif
 #elif STORAGE_TYPE == STORAGE_SD
+  // No size: both are stubs. SITE FREE refuses instead of printing them.
+  #define FTP_SPACE_UNKNOWN
   uint32_t capacity() { return true; };
   uint32_t free() { return true; };
 #elif STORAGE_TYPE == STORAGE_SD_MMC
@@ -907,6 +911,8 @@ private:
   uint32_t capacity() { uint64_t t, a; return sdmmcSpace( t, a ) ? (uint32_t)( t >> 10 ) : 0; };
   uint32_t free() { uint64_t t, a; return sdmmcSpace( t, a ) ? (uint32_t)( a >> 10 ) : 0; };
 #elif STORAGE_TYPE == STORAGE_SEEED_SD
+  // capacity() and free() return bytes: SITE FREE shifts them to kB.
+  #define FTP_SPACE_IN_BYTES
   uint32_t capacity() {
       return STORAGE_MANAGER.totalBytes(); // return bytes (previously shifted >>1)
   };
@@ -923,15 +929,21 @@ private:
   uint32_t free() { return STORAGE_MANAGER.vol()->freeClusterCount() *
                            STORAGE_MANAGER.vol()->sectorsPerCluster() >> 1; };
 #elif STORAGE_TYPE == STORAGE_SPIFM
+  // free() is a stub: SITE FREE refuses instead of printing it.
+  #define FTP_SPACE_UNKNOWN
   uint32_t capacity() { return flash.size() >> 10; };
   uint32_t free() { return 0; };    // TODO //
 #elif STORAGE_TYPE == STORAGE_FATFS
   uint32_t capacity() { return STORAGE_MANAGER.capacity(); };
   uint32_t free() { return STORAGE_MANAGER.free(); };
 #elif STORAGE_TYPE == STORAGE_FFAT
+  // capacity() and free() return bytes: SITE FREE shifts them to kB.
+  #define FTP_SPACE_IN_BYTES
   uint32_t capacity() { return STORAGE_MANAGER.totalBytes(); };
   uint32_t free() { return STORAGE_MANAGER.freeBytes(); };
 #endif
+  // The free and total kB SITE FREE prints, read together; false when there is no figure.
+  bool spaceKB( uint32_t & freeKB, uint32_t & capaKB );
 	bool    legalChar( char c ) // Return true if char c is allowed in a long file name
 	{
 		if( c == '"' || c == '*' || c == '?' || c == ':' ||

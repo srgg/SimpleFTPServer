@@ -1615,14 +1615,20 @@ bool FtpServer::processCommand()
   {
     if( ParameterIs( "FREE" ))
     {
-      uint32_t capa = capacity();
-      if(( capa >> 10 ) < 1000 ) { // less than 1 Giga
-        client.print( F("200 ") ); client.print( free() ); client.print( F(" kB free of ") );
+      // Always kB. No figure when there is none to give.
+#if defined(FTP_SPACE_UNKNOWN)
+      // The backend has no size: permanent, so 504, not implemented for that parameter.
+      client.println( F("504 Free space unknown on this storage.") );
+#else
+      uint32_t freeKB, capa;
+      if( !spaceKB( freeKB, capa )) {
+        // The size read failed (a card gone or not mounted): may pass, so 451, local error.
+        client.println( F("451 Free space unknown: the size read failed.") );
+      } else {
+        client.print( F("200 ") ); client.print( freeKB ); client.print( F(" kB free of ") );
         client.print( capa ); client.println( F(" kB capacity") );
-      }else {
-    	  client.print( F("200 ") ); client.print( ( free() >> 10 ) ); client.print( F(" MB free of ") );
-    	  client.print( ( capa >> 10 ) ); client.println( F(" MB capacity") );
       }
+#endif
     }
     else {
     	client.print( F("500 Unknown SITE command ") ); client.println( parameter );
@@ -2545,6 +2551,30 @@ void FtpServer::closeData()
   data.setConnectionTimeout( 1000 );
 #else
   data.stop();
+#endif
+}
+
+bool FtpServer::spaceKB( uint32_t & freeKB, uint32_t & capaKB )
+{
+#if STORAGE_TYPE == STORAGE_SD_MMC
+  // Both figures from one read: two (capacity(), then free()) could pair a good one with a
+  // failed one.
+  uint64_t total, avail;
+  if( !sdmmcSpace( total, avail )) return false;
+  capaKB = (uint32_t)( total >> 10 );
+  freeKB = (uint32_t)( avail >> 10 );
+  return true;
+#else
+  uint32_t capa = capacity();
+  uint32_t avail = free();
+  if( capa == 0 || avail > capa ) return false;   // a failed read
+#if defined(FTP_SPACE_IN_BYTES)
+  capa >>= 10;
+  avail >>= 10;
+#endif
+  capaKB = capa;
+  freeKB = avail;
+  return true;
 #endif
 }
 
