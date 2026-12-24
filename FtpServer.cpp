@@ -1160,10 +1160,17 @@ bool FtpServer::processCommand()
   // REST - Restart file transfer at a specific byte offset
   else if (CommandIs("REST")) {
       if (haveParameter()) {
-          restartPos = atol(parameter); // Parse the byte offset
-          client.print(F("350 Restarting at "));
-          client.print(restartPos);
-          client.println(F(". Ready to resume transfer."));
+          // fseek's long and the VFS lseek's off_t are signed 32 bits: a seek to 2 GiB or more fails.
+          unsigned long offset = strtoul(parameter, nullptr, 10);
+          if (offset > 0x7FFFFFFFUL) {
+              restartPos = 0; // a refused REST replaces the earlier one: the next RETR starts at 0
+              client.println(F("501 REST offset must be below 2147483648 (2 GiB)."));
+          } else {
+              restartPos = offset;
+              client.print(F("350 Restarting at "));
+              client.print(restartPos);
+              client.println(F(". Ready to resume transfer."));
+          }
       } else {
           client.println(F("501 Syntax error in parameters or arguments."));
       }
@@ -1268,10 +1275,17 @@ bool FtpServer::processCommand()
   // REST - Restart file transfer at a specific byte offset
   else if (CommandIs("REST")) {
       if (haveParameter()) {
-          restartPos = atol(parameter); // Parse the byte offset
-          client.print(F("350 Restarting at "));
-          client.print(restartPos);
-          client.println(F(". Ready to resume transfer."));
+          // fseek's long and the VFS lseek's off_t are signed 32 bits: a seek to 2 GiB or more fails.
+          unsigned long offset = strtoul(parameter, nullptr, 10);
+          if (offset > 0x7FFFFFFFUL) {
+              restartPos = 0; // a refused REST replaces the earlier one: the next RETR starts at 0
+              client.println(F("501 REST offset must be below 2147483648 (2 GiB)."));
+          } else {
+              restartPos = offset;
+              client.print(F("350 Restarting at "));
+              client.print(restartPos);
+              client.println(F(". Ready to resume transfer."));
+          }
       } else {
           client.println(F("501 Syntax error in parameters or arguments."));
       }
