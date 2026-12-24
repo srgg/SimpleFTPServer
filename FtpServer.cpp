@@ -48,6 +48,9 @@
  */
 
 #include <FtpServer.h>
+#if STORAGE_TYPE == STORAGE_SD_MMC
+#include "ff.h"           // f_getfree: SD_MMC's size, both figures in one read
+#endif
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1620,14 +1623,8 @@ bool FtpServer::processCommand()
       // The backend has no size: permanent, so 504, not implemented for that parameter.
       client.println( F("504 Free space unknown on this storage.") );
 #else
-      uint32_t capa = capacity();
-      uint32_t freeKB = free();
-      bool unread = capa == 0 || freeKB > capa;
-#if defined(FTP_SPACE_IN_BYTES)
-      capa >>= 10;
-      freeKB >>= 10;
-#endif
-      if( unread ) {
+      uint32_t freeKB, capa;
+      if( !spaceKB( freeKB, capa )) {
         // The size read failed (a card gone or not mounted): may pass, so 451, local error.
         client.println( F("451 Free space unknown: the size read failed.") );
       } else {
@@ -2557,6 +2554,40 @@ void FtpServer::closeData()
   data.setConnectionTimeout( 1000 );
 #else
   data.stop();
+#endif
+}
+
+bool FtpServer::spaceKB( uint32_t & freeKB, uint32_t & capaKB )
+{
+#if STORAGE_TYPE == STORAGE_SD_MMC
+  // One f_getfree for both figures. totalBytes() and usedBytes() read it once each and answer a
+  // failure with 0, so a failed used read alone made the card read 100% free. "0:" is the drive
+  // those two read.
+  FATFS * fs;
+  DWORD freeClusters;
+  if( f_getfree( "0:", &freeClusters, &fs ) != FR_OK || fs->n_fatent < 3 ) return false;
+#if FF_MAX_SS != FF_MIN_SS
+  const uint64_t cluster = (uint64_t) fs->csize * fs->ssize;
+#else
+  const uint64_t cluster = (uint64_t) fs->csize * FF_MAX_SS;
+#endif
+  const uint64_t total = cluster * ( fs->n_fatent - 2 );
+  const uint64_t avail = cluster * freeClusters;
+  if( avail > total ) return false;
+  capaKB = (uint32_t)( total >> 10 );
+  freeKB = (uint32_t)( avail >> 10 );
+  return true;
+#else
+  uint32_t capa = capacity();
+  uint32_t avail = free();
+  if( capa == 0 || avail > capa ) return false;   // a failed read
+#if defined(FTP_SPACE_IN_BYTES)
+  capa >>= 10;
+  avail >>= 10;
+#endif
+  capaKB = capa;
+  freeKB = avail;
+  return true;
 #endif
 }
 

@@ -889,8 +889,8 @@ private:
   uint32_t capacity() { return true; };
   uint32_t free() { return true; };
 #elif STORAGE_TYPE == STORAGE_SD_MMC
-  // kB, the unit SITE FREE prints. totalBytes() and usedBytes() are 64-bit: a card over 4 GiB
-  // does not wrap, and a failed read gives 0 for both.
+  // kB. totalBytes() and usedBytes() are 64-bit: a card over 4 GiB does not wrap, and a failed
+  // read gives 0. SITE FREE reads both figures at once through spaceKB() instead.
   uint32_t capacity() { return (uint32_t)(STORAGE_MANAGER.totalBytes() >> 10); };
   uint32_t free() { return (uint32_t)((STORAGE_MANAGER.totalBytes() -
                                        STORAGE_MANAGER.usedBytes()) >> 10); };
@@ -926,6 +926,8 @@ private:
   uint32_t capacity() { return STORAGE_MANAGER.totalBytes(); };
   uint32_t free() { return STORAGE_MANAGER.freeBytes(); };
 #endif
+  // The free and total kB SITE FREE prints, read together; false when there is no figure.
+  bool spaceKB( uint32_t & freeKB, uint32_t & capaKB );
 	bool    legalChar( char c ) // Return true if char c is allowed in a long file name
 	{
 		if( c == '"' || c == '*' || c == '?' || c == ':' ||
