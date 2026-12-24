@@ -1615,18 +1615,19 @@ bool FtpServer::processCommand()
   {
     if( ParameterIs( "FREE" ))
     {
-      // Always kB: a uint32 count of kB covers 4 TiB. No figure when there is none to give.
+      // Always kB. No figure when there is none to give.
 #if defined(FTP_SPACE_UNKNOWN)
       // The backend has no size: permanent, so 504, not implemented for that parameter.
       client.println( F("504 Free space unknown on this storage.") );
 #else
       uint32_t capa = capacity();
       uint32_t freeKB = free();
+      bool unread = capa == 0 || freeKB > capa;
 #if defined(FTP_SPACE_IN_BYTES)
       capa >>= 10;
       freeKB >>= 10;
 #endif
-      if( capa == 0 || freeKB > capa ) {
+      if( unread ) {
         // The size read failed (a card gone or not mounted): may pass, so 451, local error.
         client.println( F("451 Free space unknown: the size read failed.") );
       } else {
@@ -2572,7 +2573,7 @@ void FtpServer::closeTransfer()
   closeData();
 
   // The app pairs FTP_DOWNLOAD_START with this callback; an empty file or one done inside a
-  // millisecond must close that pairing too, so it does not wait for the app's stall watchdog.
+  // millisecond must close that pairing too, or the app holds what it took on START.
   // A listing has no START, so it has nothing to close.
   if (FtpServer::_transferCallback && (transferStage == FTP_Retrieve || transferStage == FTP_Store)) {
     FtpServer::_transferCallback(FTP_TRANSFER_STOP, fname.c_str(), bytesTransfered);
