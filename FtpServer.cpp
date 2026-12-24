@@ -1137,6 +1137,7 @@ bool FtpServer::processCommand()
     char path[ FTP_CWD_SIZE ]{ 0 };
     if( haveParameter() && makeExistsPath( path )) {
       if( ! openFile( path, FTP_FILE_READ )) {
+        restartPos = 0;                 // the REST offset was for this RETR, which failed
         client.print( F("450 Can't open ") ); client.print( parameter );
       } else if( dataConnect( false ))
       {
@@ -1181,6 +1182,7 @@ bool FtpServer::processCommand()
   //
   else if( CommandIs( "STOR" ) || CommandIs( "APPE" ))
   {
+    restartPos = 0;                     // a REST offset is for the next RETR only
     char path[ FTP_CWD_SIZE ]{ 0 };
     if( haveParameter() && makePath( path ))
     {
